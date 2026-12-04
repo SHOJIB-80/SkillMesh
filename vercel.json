@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "skillmesh/wsgi.py",
+      "use": "@vercel/python",
+      "config": {
+        "maxLambdaSize": "15mb",
+        "runtime": "python3.11"
+      }
+    }
+  ],
+  "routes": [
+    {
+      "src": "/media/(.*)",
+      "dest": "skillmesh/wsgi.py"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "skillmesh/wsgi.py"
+    }
+  ]
+}
