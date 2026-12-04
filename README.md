@@ -1,165 +1,241 @@
 # SkillMesh AI
 
-Upload a resume, add a job (URL, pasted text or a screenshot), and get an honest, evidence-based fit score plus a free learning roadmap for the gaps.
+SkillMesh AI is a Django web application that compares resume evidence with a job posting, estimates role fit, and creates a prerequisite-ordered learning roadmap for skill gaps. Users can provide a resume, paste or fetch a job description, and optionally include evidence from public GitHub repositories.
 
-**Stack:** Python 3.12+ · Django · SQLite · Claude (optional, via the Anthropic SDK) · vanilla JS · tesseract.js (in-browser OCR)
+The score is an explainable estimate based on extracted information, not a hiring decision. Users can review and edit extracted profile and job details before analysis.
 
-## Quick start
+> **Current repository status:** The reviewed `main` revision contains unresolved Git conflict markers in `analyzer/net.py` and `analyzer/github.py`. These files are invalid Python as committed, and the Django application cannot currently import its API modules. The setup commands below describe the configured application but cannot complete successfully against this revision until those syntax errors are resolved. No runtime or test execution is claimed here.
 
-```bash
-python3 -m venv .venv
-.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-copy .env.example .env            # macOS/Linux: cp .env.example .env
-python3 manage.py migrate
-python3 manage.py seed_taxonomy    # 83 skills with aliases, prerequisites, related skills
-python3 manage.py seed_resources   # curated free resources + trusted YouTube channels
-python3 manage.py seed_videos      # verify candidate course videos via YouTube oEmbed (keyless)
-python3 manage.py refresh_topics   # mine essential topics per skill from Coursera syllabi (slow, polite)
-python3 manage.py runserver
+## Features
+
+- **Resume parsing:** Extracts text from PDF, DOCX, TXT, and Markdown files. Resume files are limited to 5 MB; PDF extraction processes up to 15 pages. Scanned PDFs are not OCR-processed by the server.
+- **Job input:** Accepts pasted text, a public job-page URL, or a screenshot. Screenshot OCR runs in the browser with Tesseract.js; the image itself is not uploaded. URL fetching rejects private or non-public IP destinations and revalidates redirects; login-walled pages must be entered manually.
+- **Profile and requirement review:** Shows extracted skills, evidence, experience, seniority, education, and hard requirements. Users can add, remove, or edit skill classifications before running the comparison.
+- **Optional AI extraction:** Uses Anthropic Claude structured extraction when configured. Rule-based extraction is the fallback when the API is unavailable or not configured.
+- **Explainable fit report:** Scores required skills, preferred skills, experience, domain, and education. Shows per-skill estimated and required levels, evidence, gaps, score caps, quick wins, and an optional resume-to-GitHub cross-check.
+- **GitHub analysis:** Infers skills from public repository languages, dependency manifests, and tooling/configuration files—not profile bios. GitHub sign-in is optional and requests no scopes; unauthenticated visitors have a configurable analysis allowance.
+- **Learning roadmap:** Orders missing and partially matched skills by prerequisites, assigns effort and difficulty estimates, and attaches cached or discovered learning resources and project ideas.
+- **Roadmap exports and TutMesh:** Exports roadmaps as JSON or PDF, or opens them in TutMesh. TutMesh stores roadmaps, notes, completion state, resource/topic checklists, and study activity in the browser's `localStorage`.
+- **Resource discovery and review:** Supports curated resources, YouTube discovery, web search, Coursera syllabus topic extraction, resource quality scoring, and link checks. Live discovery depends on network access and optional API keys; seeded content can be used without those keys.
+- **Local history and display:** Saves analysis history and progress in the browser, includes a light/dark theme toggle, and supports printing reports.
+
+## Technology stack
+
+| Layer | Technology | Use in this project |
+|---|---|---|
+| Backend | Python, Django | Web application, templates, JSON endpoints, admin, and management commands |
+| Frontend | HTML, CSS, vanilla JavaScript | Dashboard, browser-side state, exports, and TutMesh |
+| OCR | Tesseract.js | In-browser screenshot text recognition |
+| Database | PostgreSQL | Taxonomy and learning-resource data; configured through `DATABASE_URL` |
+| AI extraction | Anthropic Python SDK | Optional structured resume and job extraction |
+| Document parsing | pypdf, python-docx | PDF and DOCX text extraction |
+| HTTP and HTML parsing | requests, Beautiful Soup | External page retrieval and parsing |
+| PDF output | ReportLab | Roadmap PDF generation |
+| Static files / WSGI | WhiteNoise, Gunicorn | Static-file serving and WSGI server dependencies |
+| Deployment configuration | Vercel Python runtime | `vercel.json` configures `skillmesh/wsgi.py` for Python 3.11 |
+
+Python dependency ranges are listed in [`requirements.txt`](requirements.txt). The repository also contains `package.json` and `package-lock.json` for `@vercel/analytics`; the application frontend does not define an npm build or test script.
+
+## Project structure
+
+```text
+.
+├── analyzer/                 Extraction, scoring, roadmaps, API views, and tests
+│   ├── documents.py          In-memory PDF/DOCX/TXT/Markdown extraction
+│   ├── github.py             Public-repository skill inference
+│   ├── llm.py                Optional Claude structured extraction
+│   ├── net.py                Guarded outbound HTTP fetching
+│   ├── roadmap.py            Prerequisite ordering and study schedule
+│   ├── scoring.py            Fit score and evidence breakdown
+│   ├── urls.py               JSON API routes
+│   └── tests.py              Django tests for application behavior
+├── docs/                     Documentation content app and routes
+├── resources/                Learning-resource models, discovery, and commands
+│   ├── data/                 Curated resource and video-candidate data
+│   └── management/commands/  Resource seeding, discovery, and link checks
+├── skillmesh/                Django settings, root URLs, WSGI, and ASGI entry points
+├── taxonomy/                 Skill model, normalization, seed data, and command
+├── web/                      Dashboard and TutMesh templates, static JS/CSS, middleware
+├── .env.example              Environment-variable reference
+├── build.sh                  Dependency installation and static collection script
+├── manage.py                 Django management entry point
+├── requirements.txt          Python dependencies
+└── vercel.json               Vercel Python deployment configuration
 ```
-
-Open http://127.0.0.1:8000. The app works without any API keys: extraction falls back to rule-based parsing and roadmaps use the curated resources. Add keys to `.env` to turn on:
-
-| Key | Enables |
-|---|---|
-| `ANTHROPIC_API_KEY` | AI extraction of resumes and job posts (structured outputs, default model `claude-opus-5-5`) |
-| `YOUTUBE_API_KEY` | Live discovery of quality-scored course playlists (YouTube Data API v3) |
-| `BRAVE_SEARCH_API_KEY` | Live discovery of trusted articles and docs, with paywall filtering |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | "Sign in with GitHub" (OAuth App, no scopes). Without sign-in each visitor gets **1** free GitHub analysis (`GITHUB_FREE_ANALYSES`) |
-| `GITHUB_TOKEN` | Raises the GitHub analyzer limit from 60 to 5,000 API calls/hour (each analysis uses ~26) |
-
-Run the tests with `python manage.py test`. Use `python manage.py createsuperuser` to curate skills and resources in `/admin/`.
-
-## Privacy model
-
-| Data | Where it lives |
-|---|---|
-| Resume file / text | Request memory only (`MemoryFileUploadHandler`). Never written to disk or the database, and never logged |
-| Job URL content | Fetched once through an SSRF-guarded client, then discarded |
-| Job screenshots | OCR runs **in the browser** (tesseract.js). The image never leaves the device |
-| Text sent to the LLM | Emails, phones, street addresses and profile links are redacted first (`REDACT_PII`) |
-| Saved analyses and progress | The user's `localStorage`, deletable with "Delete all local data" |
-| SQLite | **Public data only:** skill taxonomy and the learning-resource cache |
-
-API responses are sent with `Cache-Control: no-store` and a strict CSP.
 
 ## Architecture
 
-```
-skillmesh/        settings, root urls
-taxonomy/         Skill model, seed data, alias normalizer (React.js -> react, k8s -> kubernetes)
-resources/        LearningResource + Channel models, quality scoring, YouTube/web discovery, link checks
-analyzer/         the pipeline and JSON API
-  documents.py    PDF/DOCX/TXT -> text (in memory)
-  net.py          SSRF-safe fetcher (public IPs only, redirect re-validation, size/time caps)
-  jobpage.py      JSON-LD JobPosting -> main-content fallback; login-wall detection
-  llm.py          Claude structured extraction (prompt-injection hardened, refusal fallback)
-  heuristics.py   rule-based extraction (no-key mode and fallback)
-  extraction.py   LLM-or-heuristic orchestration + taxonomy normalisation
-  github.py       public-repo analyzer (languages, dependency manifests, tooling files; not the bio)
-  scoring.py      deterministic, explainable score + per-skill levels + resume/GitHub cross-check
-  roadmap.py      prerequisite-ordered, time-boxed plan with easy/medium/hard difficulty
-  pdf.py          roadmap -> styled PDF with streak tracker (ReportLab, in memory)
-web/              dashboard + TutMesh templates, JS (common/app/tutmesh), CSS, privacy headers
+The Django application serves the HTML interface and JSON API from one project. Browser JavaScript sends resume and job inputs to the API, renders extraction results for user correction, and requests a deterministic fit report and roadmap. Resource data is looked up from Django models, with optional live discovery filling cache gaps. The browser stores analysis history and TutMesh progress locally; resume and job text are processed for the request rather than saved as user records.
+
+```text
+Browser (dashboard / TutMesh)
+    ├── screenshot OCR and local history/progress
+    └── Django pages and /api/* JSON endpoints
+             ├── resume/job extraction → skill normalization
+             ├── scoring → roadmap generation
+             ├── PostgreSQL taxonomy and resource cache
+             └── optional Anthropic, GitHub, YouTube, and web-search services
 ```
 
-### API
+## Prerequisites
 
-| Endpoint | Input | Output |
-|---|---|---|
-| `GET /api/health/` | none | Which optional features are enabled |
-| `POST /api/resume/parse/` | multipart `file`, or JSON `{text}` | `profile` (skills with evidence and applied/listed strength) |
-| `POST /api/job/scrape/` | `{url}` | Job text from a public page (`422 login_required` for walled sites) |
-| `POST /api/job/parse/` | `{text}` | `job` (required/preferred skills, years, level, hard requirements) |
-| `POST /api/github/analyze/` | `{username}` (name or profile URL) | Skills evidenced in public repos, each with a 0-100 level |
-| `POST /api/analyze/` | `{job, profile, github?, hours_per_week, include_preferred}` | `report` (with per-skill `your_level` / `required_level`, `cross_check`) + `roadmap` |
-| `POST /api/roadmap/pdf/` | A roadmap export document | `{filename, data}` (base64 PDF); add `?format=pdf` for the raw file |
+- Python 3.11 or later is appropriate for the configured Vercel runtime; the repository does not declare a separate local Python version.
+- A PostgreSQL database and a valid PostgreSQL connection URL. The Django settings do not configure SQLite as a fallback.
+- `pip` and a POSIX-compatible shell for the commands below. `build.sh` is a Bash script.
+- Optional service credentials only for the corresponding integrations, described under [Configuration](#configuration).
 
-The UI lets users correct the extracted profile and job before analysis, which catches scraping, OCR and extraction mistakes cheaply.
+## Installation and local setup
 
-### Skill levels
-
-Each job skill gets a 0-100 **your level** and a **required level** (intern 35, junior 45, mid 60, senior 75, lead 85; nice-to-haves are 10 lower). Your level comes from the resume (used in work vs. only listed, plus years of experience) and from GitHub (repo count, code volume, recency, stars). Claims backed by both sources get a corroboration bonus. The report also shows a cross-check: skills confirmed by code, resume-only claims, and GitHub-only skills to add to the resume.
-
-### Roadmap export & TutMesh
-
-The roadmap exports in three ways, all from one JSON format (`format: "skillmesh.roadmap", version: 1`):
-
-1. **JSON**: a portable file to import into **TutMesh** (`/tutmesh/`).
-2. **PDF**: a styled document with stat tiles, an overview, a weekly streak tracker with tick boxes, and step cards with difficulty and links.
-3. **Open in TutMesh**: sends the roadmap straight to the tracker in the same browser.
-
-TutMesh is browser-only (localStorage). It tracks step and resource completion, notes, a daily study log with current/best streaks, and a 16-week activity heatmap. It can re-export JSON (with progress) or a PDF. Imported files are strictly validated and sanitised, and only http(s) links are rendered.
-
-### Resource discovery without API keys
-
-| Source | How | Notes |
-|---|---|---|
-| Curated docs/courses | `seed_resources` | Hand-vetted, with descriptions |
-| Verified course videos | `seed_videos` | Candidate list checked with YouTube **oEmbed** (official, keyless): must exist, be public and embeddable, come from a trusted channel and mention the skill. Unverified entries are dropped |
-| Live videos | Web search for `site:youtube.com <skill> full course` + oEmbed verification | Uses Brave if `BRAVE_SEARCH_API_KEY` is set, else DuckDuckGo's HTML endpoint (keyless). Keyless search throttles bursts, so it is paced, cached (SQLite + 6 h in-process), pauses for 10 min when throttled, and analysis gives it a time budget (`DISCOVERY_BUDGET_SECONDS`) |
-| Live articles | Same web search, ranked by domain trust, verified by fetch (dead or paywalled pages dropped) | |
-| YouTube Data API | `YOUTUBE_API_KEY` | Richest signals (subscribers, duplication, likes). Used instead of the keyless path when set |
-
-YouTube's own pages are never scraped. Pre-warm the cache politely with `python manage.py refresh_resources --missing-only --pause 12`.
-
-### In-app player, content preview and automatic streaks
-
-- **Play here**: YouTube videos and playlists open in a popup (IFrame Player API on youtube-nocookie.com). Video rows show thumbnails for a quick preview.
-- **Preview here**: articles and docs open in a full-tab popup with a large close button (top-right, or Esc).
-  - **Original site**: the real page in a sandboxed frame, offered only when the site allows framing (no `X-Frame-Options`, and `frame-ancestors` absent or permissive).
-  - **Reader view**: the server extracts the article into plain-text blocks, which are rendered in a script-free sandboxed frame. This is the fallback for sites that refuse framing (MDN, javascript.info, Docker docs, ...).
-  - Only URLs from the resource cache or trusted documentation domains can be previewed, so the preview isn't an open proxy.
-- **Automatic tracking**: a day earns a streak at **10 min of video or 5 min of reading**.
-  - Watch time counts only while a video is *playing* and the tab is visible.
-  - In reader view, time counts while you scroll or move the mouse (45 s idle timeout).
-  - In original-site view the browser hides activity inside the frame, so time counts while the preview is open and visible, with a "Still reading?" check every 3 minutes. Clicking inside the page also counts.
-  - Data lives in `localStorage` (`sm:activity`). Time spent on other websites can't be measured, so it doesn't count.
-
-### Topics tab (from course syllabi)
-
-Each roadmap step has a **Topics** tab: the essential sub-topics of the skill, in learning order, mined from public **Coursera** course pages.
-- Course discovery uses the `/courses?query=` listing, which robots.txt allows. `/search` is disallowed, so we don't use it.
-- Each course page's syllabus is read from its schema.org `Course` data (`syllabusSections`, `teaches`), or from the visible module list when that's missing.
-- Modules from 2–4 relevant courses are merged when similar and ranked by how many courses teach them. Generic modules ("Introduction", "Final Project") and modules about a different skill (e.g. Kubernetes in a Docker list) are dropped.
-- Each topic shows its duration, a short description and its source courses. In TutMesh, topics are a checklist, and the PDF includes them as tick boxes.
-- Results are cached per skill in SQLite (`SkillSyllabus`). Refresh with `python manage.py refresh_topics` (use `--empty-only` to retry gaps).
-- **Udemy is not used**: it blocks automated access (HTTP 403) and its terms forbid scraping.
-
-### Dark mode
-
-A toggle in the top bar switches themes. Until the user picks one, the site follows the OS setting; the choice is then remembered in `localStorage`. `theme.js` loads in `<head>` so the theme applies before first paint, with no flash of the wrong theme.
-
-### Scoring
-
-```
-0.55 × required-skill coverage   (applied = 1.0, listed only = 0.75, implied by a held skill = 0.85, related = 0.45)
-0.15 × nice-to-have coverage
-0.15 × experience fit             (years vs. required, seniority gap)
-0.10 × domain fit
-0.05 × education fit
-```
-
-The score is capped at 55 when fewer than about 40% of required skills are evidenced, and at 65 when experience is under half of what's required. Hard requirements (visa, clearance, licences) are surfaced for the user to check rather than guessed.
-
-### Resource quality
-
-YouTube playlists are scored on channel reputation, views-per-video (which catches content farms), course structure (video count), **title duplication** (repetitive or re-uploaded content is penalised), like ratio, relevance and recency, with a trusted-educator allow list and a block list. Articles are ranked by domain trust, and paywalled pages are dropped. The LLM never produces links: everything shown comes from the vetted SQLite cache. When nothing vetted exists, the user gets clearly labelled search links.
-
-## Operations
+Run commands from the repository root. The following uses a POSIX shell:
 
 ```bash
-python manage.py refresh_resources --limit 40   # weekly cron; ~120 YouTube quota units per skill
-python manage.py check_links                    # weekly cron; deactivates dead/paywalled links
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
 ```
 
-For production, set `DJANGO_DEBUG=false`, `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, run `collectstatic`, and serve behind a reverse proxy with an egress firewall that blocks private ranges (defence in depth for the scraper).
+Edit `.env` before running Django commands:
 
-## Roadmap / next steps
+1. Set `DATABASE_URL` to a reachable PostgreSQL database using the format documented in `.env.example`.
+2. Replace the sample `DJANGO_SECRET_KEY` with a private random value.
+3. For local development, set `DJANGO_DEBUG=True` and include `localhost,127.0.0.1` in `DJANGO_ALLOWED_HOSTS`.
 
-- Background job queue for live discovery (currently inline on first request for an uncached skill)
-- On-device "private mode" LLM
-- Multi-job comparison and resume-improvement suggestions
-- Optional cloud sync for TutMesh progress (opt-in account)
-- Expand the taxonomy beyond tech roles (ESCO / O\*NET import)
+Then initialize the schema and base data:
+
+```bash
+python manage.py migrate
+python manage.py seed_taxonomy
+python manage.py seed_resources
+```
+
+Optional network-based resource initialization:
+
+```bash
+python manage.py seed_videos
+python manage.py refresh_topics
+```
+
+`seed_videos` checks candidate YouTube resources with oEmbed. `refresh_topics` fetches public course syllabus information and includes polite pauses; it can take time and requires external network access. The app can use the curated resources without running these optional discovery commands.
+
+> The unresolved Python conflict markers noted above currently prevent normal Django startup and command execution in this repository revision.
+
+## Configuration
+
+Django loads a root `.env` file when present. [`\.env.example`](.env.example) lists the available settings. Do not commit populated secrets.
+
+| Variable | Purpose |
+|---|---|
+| `DJANGO_SECRET_KEY` | Django signing key; must be changed from the development fallback for non-debug deployments. |
+| `DJANGO_DEBUG` | Enables/disables Django debug mode. |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated host names accepted by Django. |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | Comma-separated trusted origins for CSRF checks. |
+| `DATABASE_URL` | PostgreSQL connection URL; required for database operations. |
+| `ANTHROPIC_API_KEY` | Enables Claude extraction. `ANTHROPIC_MODEL` selects the configured model; the code default is `claude-opus-5-5`. `LLM_ENABLED` can disable LLM calls. |
+| `YOUTUBE_API_KEY` | Enables YouTube Data API resource discovery. |
+| `BRAVE_SEARCH_API_KEY` | Enables Brave-powered web search; keyless search paths are also implemented. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Configure optional GitHub OAuth sign-in. |
+| `GITHUB_OAUTH_REDIRECT_URI` | Optional OAuth callback URI override. |
+| `GITHUB_TOKEN` | Optional GitHub API token for server-side requests. |
+| `GITHUB_FREE_ANALYSES` | Unauthenticated GitHub analysis allowance; defaults to `1`. |
+| `DISCOVERY_BUDGET_SECONDS` | Per-analysis time budget for live resource discovery; defaults to `25`. |
+| `RATE_LIMIT_PER_MIN` | General rate-limit setting; defaults to `20`. Some API routes also define route-specific limits. |
+| `DJANGO_SSL_REDIRECT` | Controls HTTPS redirect behavior when debug mode is disabled; defaults to enabled. |
+
+The `.env.example` file also includes database-provider notes and example host/origin formats. Configure values for the actual environment rather than using its placeholders.
+
+## Database and seed data
+
+The configured database backend is selected from `DATABASE_URL` using `dj-database-url`; PostgreSQL connections require the `psycopg2-binary` dependency. Django migrations create the schema. Seed the skill taxonomy before resources so resource records can refer to their skills.
+
+| Command | Purpose |
+|---|---|
+| `python manage.py migrate` | Apply Django migrations. |
+| `python manage.py seed_taxonomy` | Load/update skills, aliases, prerequisites, and related-skill data. |
+| `python manage.py seed_resources` | Load curated free resources and the YouTube channel trust list. |
+| `python manage.py seed_videos` | Verify configured candidate videos and store accepted entries. |
+| `python manage.py refresh_topics` | Discover and cache course syllabus topics. |
+| `python manage.py refresh_resources --limit 40` | Discover resources for up to 40 skills. |
+| `python manage.py check_links` | Check active cached links and deactivate dead or paywalled resources. |
+
+## Running the application
+
+After the environment and database are configured and the current Python syntax errors are resolved, start Django's development server from the repository root:
+
+```bash
+python manage.py runserver
+```
+
+Django's default development address is `http://127.0.0.1:8000/`. The `build.sh` script installs Python dependencies and runs `collectstatic`; the Vercel configuration routes requests to `skillmesh/wsgi.py`. A PostgreSQL `DATABASE_URL` must be supplied in the deployment environment. No live deployment is asserted by this repository documentation.
+
+To access the Django admin after creating an administrator account:
+
+```bash
+python manage.py createsuperuser
+```
+
+Then open `/admin/` on the running application.
+
+## Application workflow
+
+1. Upload a PDF, DOCX, or TXT resume, or provide profile information through GitHub analysis.
+2. Enter a public job URL, paste the job text, or provide a screenshot for browser-side OCR.
+3. Review the extracted information, correct skill names and classifications, and adjust experience and education details.
+4. Set weekly study time and choose whether preferred skills belong in the plan.
+5. Run the analysis to view the evidence-weighted score, per-skill levels, gaps, and learning roadmap.
+6. Save the result in local browser history, export the roadmap to JSON/PDF, or open it in TutMesh to track completion and study activity.
+
+Roadmaps are generated from the current analysis; they are not employment recommendations or guarantees of hiring outcomes. Non-skill requirements such as work authorization or licences are surfaced for the user to verify rather than independently validated.
+
+## API
+
+All API routes are under `/api/`. JSON POST routes expect a JSON object unless noted. They do not require a user account; GitHub analysis has its own free-use limit and optional OAuth sign-in behavior.
+
+| Method | Path | Purpose and input |
+|---|---|---|
+| `GET` | `/api/health/` | Reports whether optional LLM, YouTube, web-search, and GitHub-token configuration is present. |
+| `POST` | `/api/resume/parse/` | Multipart upload with field `file`, or JSON `{ "text": "..." }`; returns an extracted `profile`. |
+| `POST` | `/api/job/scrape/` | JSON `{ "url": "..." }`; fetches a public job page and returns extracted text. Login walls and rejected URLs return errors. |
+| `POST` | `/api/job/parse/` | JSON `{ "text": "..." }`; returns structured job requirements. |
+| `POST` | `/api/github/analyze/` | JSON `{ "username": "..." }` (username or GitHub profile URL); returns skills inferred from public repositories. |
+| `GET` | `/api/github/status/` | Returns the current browser session's GitHub sign-in and free-analysis status. |
+| `POST` | `/api/analyze/` | Accepts `job`, `profile`, optional `github`, `hours_per_week`, and `include_preferred`; returns the score report and roadmap. |
+| `POST` | `/api/roadmap/pdf/` | Accepts a roadmap export document. Returns a JSON response with base64 PDF data; `?format=pdf` returns a raw PDF. |
+| `POST` | `/api/reader/` | JSON `{ "url": "..." }`; returns article blocks for the in-app reader when the URL is permitted. |
+
+API responses are marked `Cache-Control: no-store, max-age=0`. Route-specific rate limits are applied to analysis, uploads, scraping, GitHub analysis, PDF generation, and reader requests.
+
+## Data handling and security controls
+
+- Resume uploads use Django's in-memory upload handler and are parsed from memory. Resume and job text are not persisted as user records by the analysis endpoints.
+- When LLM extraction is used, email addresses, phone numbers, street addresses, and common profile links are redacted before the document text is sent to Anthropic. External LLM processing is therefore optional, not local-only processing.
+- Job-page fetches accept HTTP(S) on standard web ports, reject non-public address resolutions, revalidate redirects, and enforce time and response-size limits. The fetcher documents a DNS-rebinding window; deployment egress controls are not supplied by the repository.
+- Screenshot OCR executes in the browser. The image is not sent to the server.
+- Analysis history and TutMesh progress use browser `localStorage`; clearing browser data or using the in-app delete action removes those local records.
+- Django middleware adds a Content Security Policy and privacy-related headers; API responses are not cacheable. Production security settings are conditional on `DJANGO_DEBUG=False`.
+- GitHub OAuth requests no scopes and is used to lift the application's GitHub analysis allowance. Public repository data is inspected; private repositories are not accessed.
+
+## Testing
+
+The repository includes Django tests in `analyzer/tests.py` and `resources/tests.py`. Run them from the root with a working `.env` and PostgreSQL database:
+
+```bash
+python manage.py test
+```
+
+Tests were not executed as part of this README update. In the reviewed revision, unresolved conflict markers in `analyzer/net.py` and `analyzer/github.py` prevent Python from importing the application, so the test command is currently blocked as well.
+
+## Known limitations
+
+- The checked-in `analyzer/net.py` and `analyzer/github.py` contain unresolved Git conflict markers and are not valid Python. This prevents the Django application, management commands, and tests from running from the reviewed revision.
+- The database settings require a configured PostgreSQL `DATABASE_URL`; SQLite is not configured as the local default, despite the prior README describing it.
+- Job pages requiring authentication or blocking automated requests cannot be scraped. Users can paste the description or use a screenshot instead.
+- Resume extraction does not OCR scanned PDF documents. Screenshot OCR is available for job input in the browser.
+- Fit levels and GitHub-derived levels are heuristic estimates based on available resume/repository evidence; they do not represent verified competency or a hiring decision.
+- GitHub analysis is limited to public, non-fork repositories and subject to GitHub API rate limits. Optional credentials change available rate limits or access to integrations.
+- Live resource discovery depends on external services and network availability. Resource cache and syllabus freshness depend on the management commands being run.
+- TutMesh progress is browser-local and has no account-based synchronization.
+
+## Deployment configuration
+
+`vercel.json` configures a Python 3.11 Vercel function using `skillmesh/wsgi.py`. `build.sh` installs `requirements.txt` and collects static files into `staticfiles/`. Deployment requires environment configuration, including a non-placeholder Django secret, allowed hosts, and a PostgreSQL `DATABASE_URL`. The repository does not establish that the current revision is successfully deployed.
